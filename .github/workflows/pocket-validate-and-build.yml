@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PERLICA_POCKET: "true"
+      PERLICA_POCKET_VERSION_CODE: "17"
       FLUTTER_SUPPRESS_ANALYTICS: "true"
 
     steps:
@@ -83,6 +84,18 @@ jobs:
           git rev-parse HEAD > pocket-source-revision.txt
 
       - name: Upload build diagnostics on failure
+        if: always()
+        run: |
+          if [ -f pocket-build.log ]; then
+            {
+              echo '## Pocket build log (tail)'
+              echo '```text'
+              tail -120 pocket-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload build diagnostics artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
