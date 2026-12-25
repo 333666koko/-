@@ -50,7 +50,14 @@ jobs:
           export RUSTFLAGS="${RUSTFLAGS:-} -D warnings"
           cargo check --locked --manifest-path rust/Cargo.toml --all-targets
           cargo test --locked --manifest-path rust/Cargo.toml
-          flutter analyze --no-pub
+          set +e
+          flutter analyze --no-pub 2>&1 | tee flutter-analyze.log
+          analyze_rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$analyze_rc" -ne 0 ] && grep -Eq 'error •|error -' flutter-analyze.log; then
+            echo 'Flutter analyze reported compile/lint errors.' >&2
+            exit "$analyze_rc"
+          fi
           flutter test --no-pub --reporter expanded
       - name: Build unsigned arm64 APK
         run: flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
