@@ -1,0 +1,40 @@
+import org.apache.tools.ant.taskdefs.condition.Os
+
+abstract class LunaRustBuild extends Exec {
+    @OutputDirectory
+    abstract DirectoryProperty getJniOutput()
+}
+
+// Cargo owns source/dependency tracking. AGP consumes only this variant's ABI directory.
+def app = project(':app')
+def cargoDir = layout.buildDirectory.dir('build').get().asFile
+def windows = Os.isFamily(Os.FAMILY_WINDOWS)
+def runner = file("../cargokit/run_build_tool.${windows ? 'cmd' : 'sh'}")
+def manifestDir = file('../../rust')
+def sdk = androidComponents.sdkComponents.sdkDirectory
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def mode = variant.buildType
+    def platforms = com.flutter.gradle.FlutterPluginUtils.getTargetPlatforms(project).toList()
+    if (mode == 'debug') platforms.add('android-x64')
+    platforms = platforms.unique().sort()
+    def output = layout.buildDirectory.dir("jniLibs/${mode}/${platforms.join('_')}")
+    def task = tasks.register("cargokitCargoBuildRust_lib_luna${mode.capitalize()}", LunaRustBuild) {
+        jniOutput.set(output)
+        doNotTrackState('Cargo tracks native inputs and toolchain settings.')
+        if (!windows) doFirst { runner.setExecutable(true) }
+        commandLine runner, 'build-gradle'
+        environment 'CARGOKIT_ROOT_PROJECT_DIR', rootProject.projectDir
+        environment 'CARGOKIT_TOOL_TEMP_DIR', new File(cargoDir, 'build_tool')
+        environment 'CARGOKIT_MANIFEST_DIR', manifestDir
+        environment 'CARGOKIT_CONFIGURATION', mode
+        environment 'CARGOKIT_TARGET_TEMP_DIR', cargoDir
+        environment 'CARGOKIT_OUTPUT_DIR', output.get().asFile
+        environment 'CARGOKIT_NDK_VERSION', app.android.ndkVersion
+        environment 'CARGOKIT_SDK_DIR', sdk.get().asFile
+        environment 'CARGOKIT_COMPILE_SDK_VERSION', app.android.compileSdk
+        environment 'CARGOKIT_MIN_SDK_VERSION', app.android.defaultConfig.minSdk
+        environment 'CARGOKIT_TARGET_PLATFORMS', platforms.join(',')
+        environment 'CARGOKIT_JAVA_HOME', System.getProperty('java.home')
+    }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(task) { it.jniOutput }
+}

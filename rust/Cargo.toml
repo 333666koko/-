@@ -1,0 +1,45 @@
+[package]
+name = "rust_lib_luna"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4.42", default-features = false, features = ["std"] }
+flutter_rust_bridge = "=2.13.0"
+hanconv = { version = "0.6", default-features = false }
+png = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["deflate", "gzip", "json", "rustls-tls-webpki-roots", "system-proxy"] }
+ring = "0.17"
+rusqlite = { version = "0.37.0", default-features = false, features = ["bundled", "hooks", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "macros", "time"] }
+url = "2"
+zeroize = "1"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
+
+[build-dependencies]
+emojis = "0.9.1"
+
+# Keep Luna's own debug symbols, not full symbols for all third-party crates.
+[profile.dev.package."*"]
+debug = false
+
+# Test binaries otherwise retain a second large incremental compilation cache.
+[profile.test]
+incremental = false
+
+[profile.release]
+# Size-optimized release binary; keep default panic="unwind" so
+# flutter_rust_bridge's catch_unwind / PanicBacktrace guards remain intact.
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

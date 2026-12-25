@@ -1,0 +1,319 @@
+//! Final per-attempt guard: archive maintenance, search and delivery run independently.
+use super::ChatTurnInput;
+
+// Providers do not share a tokenizer. Count CJK at about one unit per character,
+// include per-bubble time/quote wrappers and reserve generation space separately.
+fn units(text: &str) -> usize {
+    (text.len() + text.chars().count()).div_ceil(4)
+}
+
+// Only under pressure, trade ambient context and style hints for a complete exchange.
+// Never discard a directive, a quote, a boundary or a search result.
+pub(super) fn prepare<'a>(
+    turns: &'a [ChatTurnInput],
+    retained_start: u32,
+    capacity: usize,
+    system: &str,
+    note: &mut Option<String>,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let window = select(turns, retained_start, capacity, system, note)?;
+    // Deduplicate only after selection. A word outside the actual provider
+    // window, an explicit quote, or another speaker is not equivalent evidence.
+    compact_observations(window, note);
+    Ok(window)
+}
+
+fn compact_observations(window: &[ChatTurnInput], note: &mut Option<String>) {
+    let Some(raw) = note.as_deref().filter(|n| n.contains("\"observations\"")) else { return };
+    let Some(mut fields) = super::decode_context(raw) else { return };
+    let Some(background) = fields.get_mut("background").and_then(|v| v.as_object_mut()) else { return };
+    let Some(items) = background.get_mut("observations").and_then(|v| v.as_array_mut()) else { return };
+    let count = items.len();
+    items.retain(|item| {
+        let Some(words) = item.as_str().and_then(|s| s.strip_prefix("用户说「"))
+            .and_then(|s| s.strip_suffix('」')) else { return true };
+        !window.iter().any(|t| t.role == "user" && t.content.trim() == words)
+    });
+    if count == items.len() { return; }
+    if items.is_empty() { background.remove("observations"); }
+    if background.is_empty() { fields.remove("background"); }
+    *note = super::encode_context(fields);
+}
+
+fn select<'a>(
+    turns: &'a [ChatTurnInput],
+    retained_start: u32,
+    capacity: usize,
+    system: &str,
+    note: &mut Option<String>,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let original = fit(turns, retained_start, capacity, system, note.as_deref());
+    let kept = original.as_ref().map_or(0, |window| window.len());
+    if kept == turns.len()
+        || note.is_none()
+        || original.as_ref().is_ok_and(|window| {
+            window
+                .windows(2)
+                .any(|pair| pair[0].role == "assistant" && pair[1].role == "user")
+        })
+    {
+        return original;
+    }
+    let Some(mut fields) = note.as_deref().and_then(super::decode_context) else {
+        return original;
+    };
+    let before = fields.len();
+    for key in [
+        "learned_expressions",
+        "recent_reactions",
+        "expression_hint",
+        "sticker_labels",
+    ] {
+        fields.remove(key);
+    }
+    let mut trimmed = fields.len() != before;
+    if let Some(background) = fields.get_mut("background").and_then(|v| v.as_object_mut()) {
+        trimmed |= background.remove("ambient_group").is_some();
+        if background.is_empty() {
+            fields.remove("background");
+        }
+    }
+    if trimmed {
+        let lean = super::encode_context(fields);
+        if let Ok(window) = fit(turns, retained_start, capacity, system, lean.as_deref()) {
+            if window.len() > kept {
+                *note = lean;
+                return Ok(window);
+            }
+        }
+    }
+    original
+}
+
+fn fit<'a>(
+    turns: &'a [ChatTurnInput],
+    retained_start: u32,
+    capacity: usize,
+    system: &str,
+    tail: Option<&str>,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let reserve = (capacity / 8).clamp(512, 8192);
+    let mut left =
+        capacity.saturating_sub(reserve + units(system) + units(tail.unwrap_or_default()) + 64);
+    // Flutter may page out the oldest rows before this pass. Anchor to the
+    // absolute bubble position, not the index in the current slice. Allow
+    // either speaker to open each block; only start on a user boundary.
+    const BLOCK: usize = 8;
+    let bubbles = |t: &ChatTurnInput| t.message_times.as_ref().map_or(1, |v| v.len().max(1));
+    let mut position = retained_start as usize % BLOCK + turns.iter().map(bubbles).sum::<usize>();
+    let budget = left;
+    let mut anchor = None;
+    let mut first = None;
+    for (i, turn) in turns.iter().enumerate().rev() {
+        let quotes: usize = turn
+            .reply_quotes
+            .iter()
+            .flatten()
+            .map(|q| units(&q.text) + 32)
+            .sum();
+        let cost = units(&turn.content)
+            + quotes
+            + turn.images.len() * 768
+            + 12
+            + turn
+                .message_times
+                .as_ref()
+                .map_or(0, |times| times.len() * 12);
+        let Some(rest) = left.checked_sub(cost) else {
+            break;
+        };
+        left = rest;
+        position -= bubbles(turn);
+        // Never start a truncated window midway through an exchange. A followup
+        // needs its user anchor as well as the last assistant delivery.
+        if i == 0 || turn.role == "user" && turns[i - 1].role != "user" {
+            first = Some((i, budget - rest));
+            if turn.role == "user" && position % BLOCK < 2 && turns.len() - i >= 2 * BLOCK {
+                anchor = first;
+            }
+        }
+    }
+    let Some((mut start, used)) = first else {
+        return Err((
+            0,
+            "本轮消息与角色上下文超出模型容量，请缩短消息、减少图片或调整上下文长度".into(),
+        ));
+    };
+    // Spend at most 1/12 of the fitted history on prefix stability. Do not
+    // evict a quote or image which would otherwise have fit.
+    if let Some((cut, kept)) = anchor {
+        if start > 0
+            && used - kept <= used / 12
+            && turns[start..cut]
+                .iter()
+                .all(|t| t.images.is_empty() && t.reply_quotes.as_ref().is_none_or(Vec::is_empty))
+        {
+            start = cut;
+        }
+    }
+    Ok(&turns[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn turn(role: &str, n: usize) -> ChatTurnInput {
+        serde_json::from_value(serde_json::json!({"role":role,"content":"月".repeat(n)})).unwrap()
+    }
+    #[test]
+    fn covered_words_only_disappear_for_the_same_speaker_inside_the_fitted_window() {
+        let turns = [turn("user", 3000), turn("assistant", 5), turn("user", 6)];
+        let visible = format!("用户说「{}」", turns[2].content);
+        let role = format!("用户说「{}」", turns[1].content);
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert("background".into(), serde_json::json!({
+                "observations":[visible,role], "earlier_user_words":[turns[2].content]
+            }));
+        }));
+        prepare(&turns, 0, 2048, "", &mut note).unwrap();
+        let fields = super::super::decode_context(note.as_deref().unwrap()).unwrap();
+        assert_eq!(fields["background"]["observations"],serde_json::json!([role]));
+        assert_eq!(fields["background"]["earlier_user_words"][0], turns[2].content);
+    }
+
+    #[test]
+    fn pressure_removes_only_style_and_only_when_it_recovers_a_turn() {
+        let turns = [
+            turn("user", 2200),
+            turn("assistant", 400),
+            turn("user", 400),
+        ];
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert("learned_expressions".into(), "月".repeat(900).into());
+            fields.insert("search_results".into(), "搜索结果".into());
+            fields.insert("background".into(), "不要叫小名".into());
+            fields.insert("quote_targets".into(), "引用".into());
+        }));
+        let before = note.clone();
+        assert_eq!(prepare(&turns, 0, 8192, "", &mut note).unwrap(), turns);
+        assert_eq!(before, note);
+        assert_eq!(prepare(&turns, 0, 4096, "", &mut note).unwrap(), turns);
+        let kept = note.as_deref().unwrap();
+        assert!(!kept.contains("learned_expressions"));
+        for field in ["搜索结果", "不要叫小名", "引用"] {
+            assert!(kept.contains(field));
+        }
+        assert!(prepare(&turns, 0, 4096, &"月".repeat(3500), &mut note).is_err());
+    }
+
+    #[test]
+    fn ambient_group_can_yield_to_history_but_explicit_sources_and_followup_survive() {
+        let turns = [
+            turn("user", 2200),
+            turn("assistant", 475),
+            turn("user", 570),
+        ];
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert("background".into(), serde_json::json!({"ambient_group":["闲聊".repeat(120)],
+                 "recent_background":["相处边界：别叫小名","用户发的朋友圈：贝壳"],"earlier_user_words":["蓝色"]}));
+            fields.insert("short_followup".into(), serde_json::json!({"wrap_up":true}));
+        }));
+        assert_eq!(prepare(&turns, 0, 4096, "", &mut note).unwrap(), turns);
+        let tail = note.unwrap();
+        assert!(!tail.contains("闲聊"));
+        for cue in ["别叫小名", "贝壳", "蓝色", "wrap_up"] {
+            assert!(tail.contains(cue));
+        }
+    }
+    #[test]
+    fn hundred_turn_habit_hint_expires_after_a_change_of_tone() {
+        let mut turns = Vec::new();
+        for _ in 0..100 {
+            turns.push(turn("user", 8));
+            let mut reply = turn("assistant", 12);
+            reply.content.push('？');
+            turns.push(reply);
+        }
+        assert!(super::super::repeated_habit(&turns).is_some());
+        turns.push(turn("user", 3));
+        let mut answer = turn("assistant", 4);
+        answer.content = "刚听到窗外的雨声了。".into();
+        turns.push(answer);
+        assert!(super::super::repeated_habit(&turns).is_none());
+    }
+    #[test]
+    fn overflow_reuses_an_exchange_boundary_without_dropping_quotes() {
+        let mut turns: Vec<_> = (0..103)
+            .map(|i| turn(if i % 2 == 0 { "user" } else { "assistant" }, 48))
+            .collect();
+        // At 60 units per row, 4096 - 512 - 64 admits at most 58 rows.
+        let first = fit(&turns[..101], 0, 4096, "", None).unwrap();
+        let next = fit(&turns, 0, 4096, "", None).unwrap();
+        assert!(std::ptr::eq(&first[0], &next[0]));
+        assert_eq!(next[0].role, "user");
+        assert!(next.len() >= 53);
+        turns[44].reply_quotes = Some(
+            serde_json::from_value(serde_json::json!([
+                {"source":"user","after_bytes":3,"text":"旧约定","image_count":0}
+            ]))
+            .unwrap(),
+        );
+        assert!(fit(&turns[..101], 0, 4096, "", None).unwrap()[0]
+            .reply_quotes
+            .is_some());
+        assert_eq!(fit(&turns, 0, 8192, "", None).unwrap(), turns);
+    }
+
+    #[test]
+    fn rolling_history_keeps_the_same_prefix_across_paging_and_coalescing() {
+        let mut turns = Vec::new();
+        let mut last = 0;
+        let mut changes = 0;
+        for round in 0usize..500 {
+            let mut user = turn("user", 48);
+            user.content.push_str(&round.to_string());
+            if round % 3 == 0 {
+                user.message_times = Some(vec![
+                    super::super::ChatMessageTimeInput {
+                        after_bytes: 6,
+                        sent_at: None,
+                    },
+                    super::super::ChatMessageTimeInput {
+                        after_bytes: user.content.len() as u32,
+                        sent_at: None,
+                    },
+                ]);
+            }
+            turns.push(user);
+            let window = prepare(&turns, 0, 8192, "", &mut None).unwrap();
+            let start = turns.len() - window.len();
+            let skip = round.saturating_sub(70);
+            let offset = 2 * skip + skip.div_ceil(3);
+            let paged = prepare(&turns[2 * skip..], offset as u32, 8192, "", &mut None).unwrap();
+            assert!(std::ptr::eq(window, paged));
+            assert!(window.len() >= turns.len().min(99));
+            assert_eq!(window[0].role, "user");
+            changes += usize::from(start != last);
+            last = start;
+            turns.push(turn("assistant", 48));
+        }
+        assert!(changes < 200, "{changes} prefix changes in 500 turns");
+    }
+
+    #[test]
+    fn keeps_whole_turns_and_rebudgets_for_search_and_followup() {
+        let turns = [
+            turn("user", 2100),
+            turn("assistant", 500),
+            turn("user", 450),
+            turn("assistant", 100),
+        ];
+        assert_eq!(fit(&turns, 0, 4096, "", None).unwrap().len(), 4);
+        assert_eq!(
+            fit(&turns, 0, 4096, "", Some(&"月".repeat(500))).unwrap(),
+            &turns[2..]
+        );
+        assert!(fit(&turns, 0, 4096, &"月".repeat(3000), None).is_err());
+        assert!(fit(&[turn("user", 5000)], 0, 4096, "", None).is_err());
+    }
+}

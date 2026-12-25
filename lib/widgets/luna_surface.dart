@@ -1,0 +1,659 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_icons.dart';
+import 'package:prism_ui/icons/icons.dart' as prism_icons;
+
+/// Resolves the localized close label without asserting when a standalone test
+/// omits [prism.UiLocalizations].
+String lunaCloseLabelOf(BuildContext context) =>
+    Localizations.of<prism.UiLocalizations>(
+      context,
+      prism.UiLocalizations,
+    )?.close ??
+    '关闭';
+
+/// Unified dual-material surface for Luna (U1–U4 foundation).
+///
+/// - In `standard` mode (default): renders a zero-shader Material You tonal
+///   surface with `prism_ui`'s continuous superellipse corners and nested
+///   [prism.SurfaceScope] elevation hierarchy. Over custom wallpapers, applies
+///   a crisp, high-legibility translucent tonal fill.
+/// - In `liquid_glass` mode: delegates to Luna's refractive [LiquidGlassCard].
+class LunaSurface extends StatelessWidget {
+  const LunaSurface({
+    super.key,
+    required this.child,
+    this.level,
+    this.borderRadius = prism.AppCorner.xl,
+    this.padding = EdgeInsets.zero,
+    this.onTap,
+    this.selected = false,
+    this.fillsSelection = false,
+    this.borderSide,
+    this.shadows,
+    this.clipsChild = true,
+    this.rimAngleRad = 0.0,
+    this.rimIntensity = 0.64,
+    this.frostStrength = 0.40,
+    this.overlayStyle = LiquidGlassOverlayStyle.none,
+    this.semanticsLabel,
+  });
+
+  final Widget child;
+  final prism.SurfaceLevel? level;
+  final double borderRadius;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback? onTap;
+  final bool selected;
+  final bool fillsSelection;
+  final BorderSide? borderSide;
+  final List<BoxShadow>? shadows;
+  final bool clipsChild;
+  final double rimAngleRad;
+  final double rimIntensity;
+  final double frostStrength;
+  final LiquidGlassOverlayStyle overlayStyle;
+  final String? semanticsLabel;
+
+  static Color tonalFillOf(
+    BuildContext context, {
+    prism.SurfaceLevel? level,
+    bool? overWallpaper,
+  }) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final prism.SurfaceLevel target = level ?? context.raisedSurfaceLevel;
+    final Color base = target.colorOf(scheme);
+    final bool wallpaper =
+        overWallpaper ?? LunaBackdropStyle.hasWallpaperOf(context);
+    if (!wallpaper) return base;
+    return base.withValues(
+      alpha: scheme.brightness == Brightness.dark ? 0.84 : 0.88,
+    );
+  }
+
+  /// Standard floating tonal fill shared by docks, top pills, islands, and toasts.
+  static Color floatingFillOf(
+    BuildContext context, {
+    bool? overWallpaper,
+    bool emphasized = false,
+  }) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    if (emphasized) return scheme.errorContainer;
+    final Color base = prism.SurfaceLevel.floatingOf(scheme).colorOf(scheme);
+    final bool wallpaper =
+        overWallpaper ?? LunaBackdropStyle.hasWallpaperOf(context);
+    if (!wallpaper) return base;
+    return base.withValues(
+      alpha: scheme.brightness == Brightness.dark ? 0.86 : 0.90,
+    );
+  }
+
+  /// Subtle hairline border applied on floating surfaces when over wallpapers,
+  /// emphasized, or requested on pure-black OLED surfaces for clean separation.
+  static BorderSide floatingBorderSideOf(
+    BuildContext context, {
+    bool? overWallpaper,
+    bool emphasized = false,
+    bool alwaysOnPureBlack = false,
+  }) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool dark = scheme.brightness == Brightness.dark;
+    if (emphasized) {
+      return BorderSide(
+        color: scheme.error.withValues(alpha: dark ? 0.42 : 0.32),
+        width: 0.7,
+      );
+    }
+    final bool wallpaper =
+        overWallpaper ?? LunaBackdropStyle.hasWallpaperOf(context);
+    final bool pureBlack =
+        alwaysOnPureBlack && LunaThemeScope.maybeOf(context)?.pureBlack == true;
+    if (!wallpaper && !pureBlack) return BorderSide.none;
+    return BorderSide(
+      color: scheme.outlineVariant.withValues(alpha: dark ? 0.36 : 0.28),
+      width: 0.65,
+    );
+  }
+
+  /// Crisp elevation shadows for floating pills, islands, and docks in standard mode.
+  static List<BoxShadow> floatingShadowsOf(
+    BuildContext context, {
+    bool prominent = false,
+  }) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool dark = scheme.brightness == Brightness.dark;
+    if (prominent) {
+      return <BoxShadow>[
+        BoxShadow(
+          color: scheme.shadow.withValues(alpha: dark ? 0.36 : 0.12),
+          blurRadius: 24.0,
+          offset: const Offset(0.0, 8.0),
+        ),
+        BoxShadow(
+          color: scheme.shadow.withValues(alpha: dark ? 0.18 : 0.05),
+          blurRadius: 5.0,
+          offset: const Offset(0.0, 2.0),
+        ),
+      ];
+    }
+    return <BoxShadow>[
+      BoxShadow(
+        color: scheme.shadow.withValues(alpha: dark ? 0.26 : 0.08),
+        blurRadius: 12.0,
+        offset: const Offset(0.0, 3.0),
+      ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final LunaSurfaceStyle style = LunaThemeScope.surfaceStyleOf(context);
+    if (style == LunaSurfaceStyle.liquidGlass) {
+      return LiquidGlassCard(
+        borderRadius: borderRadius,
+        rimAngleRad: rimAngleRad,
+        rimIntensity: rimIntensity,
+        frostStrength: frostStrength,
+        overlayStyle: overlayStyle,
+        padding: padding,
+        interactive: onTap != null,
+        onTap: onTap,
+        semanticsLabel: semanticsLabel,
+        child: child,
+      );
+    }
+
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final prism.SurfaceLevel nextLevel = level ?? context.raisedSurfaceLevel;
+    final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+    final Color fill = selected && fillsSelection
+        ? scheme.primary
+        : tonalFillOf(
+            context,
+            level: nextLevel,
+            overWallpaper: overWallpaper,
+          );
+    final BorderSide side =
+        borderSide ??
+        (selected
+            ? BorderSide(
+                color: LunaColors.accentOnFill(scheme.primary, fill),
+                width: 1.8,
+              )
+            : overWallpaper
+            ? BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.38),
+                width: 0.65,
+              )
+            : BorderSide.none);
+    final RoundedSuperellipseBorder shape = prism.AppShape.all(borderRadius);
+    final EdgeInsets resolvedPadding = padding.resolve(
+      Directionality.of(context),
+    );
+    final Widget body = prism.SurfaceScope(level: nextLevel, child: child);
+
+    Widget surface;
+    if (onTap == null) {
+      final RoundedSuperellipseBorder borderedShape = shape.copyWith(
+        side: side,
+      );
+      Widget inner = resolvedPadding == EdgeInsets.zero
+          ? body
+          : Padding(padding: resolvedPadding, child: body);
+      if (clipsChild) {
+        inner = ClipPath(
+          clipper: ShapeBorderClipper(shape: shape),
+          child: inner,
+        );
+      }
+      surface = DecoratedBox(
+        decoration: ShapeDecoration(
+          color: fill,
+          shape: borderedShape,
+          shadows: shadows,
+        ),
+        child: inner,
+      );
+    } else {
+      surface = prism.PressSurface(
+        fill: fill,
+        shape: shape,
+        side: side,
+        padding: resolvedPadding,
+        selected: selected,
+        inert: false,
+        showsHover: true,
+        clipsChild: clipsChild,
+        onPressed: () {
+          HapticFeedback.selectionClick();
+          onTap!();
+        },
+        child: body,
+      );
+      if (shadows != null && shadows!.isNotEmpty) {
+        surface = DecoratedBox(
+          decoration: ShapeDecoration(shape: shape, shadows: shadows),
+          child: surface,
+        );
+      }
+    }
+
+    if (semanticsLabel != null) {
+      return Semantics(
+        button: onTap != null,
+        selected: selected,
+        label: semanticsLabel,
+        child: surface,
+      );
+    }
+    return surface;
+  }
+}
+
+/// Tactile `prism_ui` switch wrapper with consistent selection haptic feedback.
+class LunaPrismSwitch extends StatelessWidget {
+  const LunaPrismSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.semanticLabel,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return prism.Switch(
+      value: value,
+      semanticLabel: semanticLabel,
+      onChanged: onChanged == null
+          ? null
+          : (bool next) {
+              HapticFeedback.selectionClick();
+              onChanged!(next);
+            },
+    );
+  }
+}
+
+/// Tactile `prism_ui` segmented control wrapper with selection haptics.
+///
+/// Directly delegates to [prism.SegmentedControl] for exclusive selection, and
+/// mirrors its exact pill geometry & [prism.PressSurface] motion when
+/// [allowDeselect] or a compact [height] is requested (e.g., optional gender).
+class LunaPrismSegmentedControl<T> extends StatelessWidget {
+  const LunaPrismSegmentedControl({
+    super.key,
+    required this.segments,
+    required this.value,
+    required this.onChanged,
+    this.allowDeselect = false,
+    this.height = 44.0,
+    this.inset = 4.0,
+  });
+
+  final List<(T, String)> segments;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final bool allowDeselect;
+  final double height;
+  final double inset;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!allowDeselect && height == 44.0 && inset == 4.0) {
+      return prism.SegmentedControl<T>(
+        segments: segments,
+        value: value,
+        onChanged: (T next) {
+          HapticFeedback.selectionClick();
+          onChanged(next);
+        },
+      );
+    }
+
+    final prism.ColorScheme colorScheme = prism.Theme.of(context).colorScheme;
+    final bool isLiquid =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    final Color glassInk = LunaBackdropStyle.glassForegroundOf(context);
+    final int count = segments.length;
+    final int index = segments.indexWhere((segment) => segment.$1 == value);
+    final Duration alignDuration = context.motionDuration(
+      const Duration(milliseconds: 250),
+    );
+    final Duration textDuration = context.motionDuration(
+      const Duration(milliseconds: 200),
+    );
+    final Color trackColor = isLiquid
+        ? glassInk.withValues(alpha: 0.10)
+        : context.raisedSurfaceLevel.colorOf(colorScheme);
+    final Color thumbColor = isLiquid
+        ? LunaColors.accentOnGlass(context, colorScheme.primary)
+        : colorScheme.primary;
+    final Color activeText = isLiquid
+        ? LunaColors.onFill(thumbColor)
+        : colorScheme.onPrimary;
+    final Color idleText = isLiquid
+        ? glassInk.withValues(alpha: 0.72)
+        : colorScheme.onSurfaceVariant;
+
+    return Container(
+      height: height,
+      padding: EdgeInsets.all(inset),
+      decoration: ShapeDecoration(color: trackColor, shape: prism.AppShape.full),
+      child: Stack(
+        children: <Widget>[
+          if (count > 0)
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: index >= 0 ? 1.0 : 0.0,
+                duration: textDuration,
+                curve: Curves.easeOutCubic,
+                child: AnimatedAlign(
+                  duration: alignDuration,
+                  curve: Curves.easeOutCubic,
+                  alignment: AlignmentDirectional(
+                    count <= 1
+                        ? 0.0
+                        : (index.clamp(0, count - 1) * 2 / (count - 1)) - 1.0,
+                    0.0,
+                  ),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / count,
+                    heightFactor: 1.0,
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: thumbColor,
+                        shape: prism.AppShape.full,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Row(
+            children: <Widget>[
+              for (final (option, label) in segments)
+                Expanded(
+                  child: prism.PressSurface(
+                    fill: const Color(0x00000000),
+                    shape: prism.AppShape.full,
+                    look: option == value
+                        ? prism.PressLook.none
+                        : prism.PressLook.ink,
+                    ringStandsOff: option == value,
+                    selected: option == value,
+                    childFills: true,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      onChanged(option);
+                    },
+                    child: Center(
+                      child: AnimatedDefaultTextStyle(
+                        duration: textDuration,
+                        style: prism.AppTextStyle.subheadline
+                            .of(context, emphasized: option == value)
+                            .copyWith(
+                              color: option == value ? activeText : idleText,
+                            ),
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Option descriptor for [LunaPrismOptionButton].
+@immutable
+class LunaOptionChoice<T> {
+  const LunaOptionChoice({
+    required this.value,
+    required this.label,
+    this.subtitle,
+    this.glyph,
+  });
+
+  final T value;
+  final String label;
+  final String? subtitle;
+  final prism_icons.Glyph? glyph;
+}
+
+/// In-place morphing popup option selector powered by `prism_ui`'s
+/// [prism.PopupAnchor], [prism.PopupMenu], and [prism.PopupValueText].
+class LunaPrismOptionButton<T> extends StatelessWidget {
+  const LunaPrismOptionButton({
+    super.key,
+    required this.value,
+    required this.choices,
+    required this.onSelected,
+    this.buttonKey,
+    this.semanticsLabel,
+  });
+
+  final T value;
+  final List<LunaOptionChoice<T>> choices;
+  final ValueChanged<T> onSelected;
+  final Key? buttonKey;
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final LunaOptionChoice<T> active = choices.firstWhere(
+      (choice) => choice.value == value,
+      orElse: () => choices.first,
+    );
+    return prism.PopupAnchor(
+      placement: prism.PopupPlacement.overAnchorEnd,
+      targetBuilder: (open) => Semantics(
+        button: true,
+        label: semanticsLabel ?? active.label,
+        child: prism.PressSurface(
+          key: buttonKey,
+          fill: context.raisedSurfaceLevel.colorOf(scheme),
+          shape: prism.AppShape.full,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            open();
+          },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              DefaultTextStyle(
+                style: prism.AppTextStyle.subheadline
+                    .of(context, emphasized: true)
+                    .copyWith(color: scheme.onSurface),
+                child: prism.PopupValueText(active.label),
+              ),
+              const SizedBox(width: 6),
+              LunaSmoothGlyphIcon(
+                prism_icons.Glyphs.picker,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+      popupBuilder: (_) => prism.PopupMenu(
+        items: <prism.PopupMenuItem>[
+          for (final choice in choices)
+            prism.PopupMenuItem(
+              label: choice.label,
+              subtitle: choice.subtitle,
+              glyph: choice.glyph,
+              checked: choice.value == value,
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                onSelected(choice.value);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Presents a spring-physics snapping bottom sheet backed by `prism_ui`'s
+/// [prism.SnapSheetRoute].
+Future<T?> showLunaPrismSnapSheet<T>({
+  required BuildContext context,
+  required prism.SnapSheetBuilder builder,
+  List<double> detents = prism.snapSheetDetents,
+  double? minContentHeight,
+  bool fitsContent = true,
+}) {
+  final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+  final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+  final Color? backdrop = LunaBackdropStyle.solidColorOf(context);
+  final bool adaptive =
+      LunaBackdropStyle.glassToneOf(context) != LunaGlassTone.darkOverLight;
+  final List<double> effectiveDetents;
+  if (minContentHeight != null) {
+    final double viewportH = math.max(1.0, MediaQuery.sizeOf(context).height);
+    final double first = (minContentHeight / viewportH).clamp(0.22, 0.76);
+    final double second = math.max(first, detents.last.clamp(first, 0.90));
+    effectiveDetents = (second - first) < 0.04
+        ? <double>[first]
+        : <double>[first, second];
+  } else {
+    effectiveDetents = detents;
+  }
+  return Navigator.of(context).push<T>(
+    prism.SnapSheetRoute<T>(
+      builder: (BuildContext sheetContext, ScrollController? controller) {
+        return LunaThemeScope(
+          resolved: resolved,
+          child: LunaBackdropStyle(
+            solidColor: backdrop,
+            adaptiveGlass: adaptive,
+            child: builder(sheetContext, controller),
+          ),
+        );
+      },
+      detents: effectiveDetents,
+      fitsContent: fitsContent,
+      sheetBarrierColor: scheme.modalScrim,
+      barrierLabel: lunaCloseLabelOf(context),
+    ),
+  );
+}
+
+/// Dual-material content shell placed inside [showLunaPrismSnapSheet] so both
+/// Material You standard and optional `liquid_glass` modes share one spring
+/// drag-to-dismiss sheet with crisp drag handle & safe-area spacing.
+class LunaPrismSheetContent extends StatelessWidget {
+  const LunaPrismSheetContent({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(22.0, 10.0, 22.0, 20.0),
+  });
+
+  final Widget child;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final double safeBottom = MediaQuery.paddingOf(context).bottom;
+    final Widget body = SingleChildScrollView(
+      primary: true,
+      physics: const ClampingScrollPhysics(),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const Center(child: prism.SheetDragHandle()),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              padding.left,
+              padding.top,
+              padding.right,
+              padding.bottom + safeBottom,
+            ),
+            child: child,
+          ),
+        ],
+      ),
+    );
+    if (LunaThemeScope.surfaceStyleOf(context) ==
+        LunaSurfaceStyle.liquidGlass) {
+      return Material(
+        type: MaterialType.transparency,
+        child: LiquidGlassCard(
+          borderRadius: prism.AppCorner.xxl,
+          frostStrength: 0.56,
+          rimIntensity: 0.72,
+          overlayStyle: LiquidGlassOverlayStyle.frosted,
+          child: body,
+        ),
+      );
+    }
+    return Material(
+      type: MaterialType.transparency,
+      child: prism.SurfaceScope(
+        level: prism.SurfaceLevel.page,
+        child: body,
+      ),
+    );
+  }
+}
+
+/// Opens a `prism_ui` spring-animated contextual [prism.PopupMenu] anchored to
+/// a global touch point or bounding rect while keeping [avoidRect] clear.
+Future<void> showLunaPrismContextMenu({
+  required BuildContext context,
+  required List<prism.PopupMenuItem> items,
+  required Offset globalPosition,
+  Rect? avoidGlobalRect,
+  Key? menuKey,
+}) {
+  if (items.isEmpty) return Future<void>.value();
+  final NavigatorState? navigator = Navigator.maybeOf(context);
+  final RenderObject? navBox = navigator?.context.findRenderObject();
+  if (navigator == null || navBox is! RenderBox || !navBox.hasSize) {
+    return Future<void>.value();
+  }
+  final Offset point = navBox.globalToLocal(globalPosition);
+  final Rect? avoid = avoidGlobalRect == null
+      ? null
+      : Rect.fromPoints(
+          navBox.globalToLocal(avoidGlobalRect.topLeft),
+          navBox.globalToLocal(avoidGlobalRect.bottomRight),
+        );
+  final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+  return navigator.push<void>(
+    prism.AnchoredPopupRoute<void>(
+      barrierLabel: lunaCloseLabelOf(context),
+      placement: prism.PopupPlacement.belowPoint,
+      elevated: prism.ElevatedSurfaceTheme.isIn(context),
+      anchorOf: () => point & Size.zero,
+      avoid: avoid,
+      builder: (_) => LunaThemeScope(
+        resolved: resolved,
+        child: prism.Theme(
+          data: resolved.prismTheme,
+          child: prism.PopupMenu(key: menuKey, items: items),
+        ),
+      ),
+    ),
+  );
+}

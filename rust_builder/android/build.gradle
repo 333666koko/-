@@ -1,0 +1,23 @@
+plugins {
+    id 'com.android.library'
+}
+
+group = 'com.flutter_rust_bridge.rust_lib_luna'
+version = '1.0'
+
+android {
+    namespace = 'com.flutter_rust_bridge.rust_lib_luna'
+    compileSdk = 36
+    ndkVersion = '28.2.13676358'
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        minSdk = 24
+    }
+}
+
+apply from: "../cargokit/gradle/plugin.gradle"

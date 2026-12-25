@@ -1,0 +1,599 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'package:luna/chat/luna_role_chat_actions.dart';
+import 'package:luna/perlica/pocket_role.dart';
+import 'package:luna/perlica/pocket_role_hub.dart';
+import 'package:luna/screens/character_memory_screen.dart';
+import 'package:luna/screens/customize_screen.dart';
+import 'package:luna/screens/persona_screen.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_character_avatar.dart';
+import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_destructive_confirmation.dart';
+import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
+
+export 'package:luna/chat/luna_role_chat_actions.dart';
+
+typedef LunaGroupRoleActions = ({
+  Route<void> Function()? chatRoute,
+  int Function() memberCount,
+  Future<void> Function()? remove,
+});
+
+Future<void> _open(BuildContext context, Widget page) {
+  HapticFeedback.selectionClick();
+  return Navigator.of(context)
+      .push<void>(LunaGlassPageRoute<void>(builder: (_) => page));
+}
+
+class RoleSettingsScreen extends StatefulWidget {
+  const RoleSettingsScreen({
+    super.key,
+    required this.cardId,
+    this.onClearChat,
+    this.groupActions,
+  });
+
+  final String cardId;
+  final Future<void> Function()? onClearChat;
+  final LunaGroupRoleActions? groupActions;
+
+  static const screenKey = Key('luna_role_settings');
+  static const modelRowKey = Key('luna_role_settings_model');
+  static const personaRowKey = Key('luna_role_settings_persona');
+  static const memoryRowKey = Key('luna_role_settings_memory');
+  static const clearChatButtonKey = Key('luna_role_settings_clear_chat');
+
+  @override
+  State<RoleSettingsScreen> createState() => _RoleSettingsScreenState();
+}
+
+class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
+  final _scroll = ScrollController();
+  bool _clearing = false;
+  bool _removing = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleClearChat() async {
+    if (_clearing || PocketRole.owns(LunaRustBridge.characterCard(widget.cardId))) return;
+    final String name = LunaRustBridge.displayNameFor(widget.cardId);
+    final bool confirmed = await showLunaDestructiveConfirmation(
+      context,
+      title: '清空「$name」的聊天记录？',
+      message: '将清空与该角色的聊天消息与本地图片，人设、模型和记忆会保留。',
+      confirmLabel: '清空',
+    );
+    if (!confirmed || !mounted || PocketRole.owns(LunaRustBridge.characterCard(widget.cardId))) return;
+    setState(() => _clearing = true);
+    try {
+      final Future<void> Function()? custom = widget.onClearChat;
+      if (custom != null) {
+        await custom();
+      } else {
+        await LunaRoleChatActions.clearRoleChat?.call(widget.cardId);
+      }
+      if (mounted) {
+        showLunaToast(context, '已清空聊天记录');
+      }
+    } catch (_) {
+      if (mounted) {
+        showLunaToast(context, '清空聊天记录失败', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
+
+  Future<void> _removeFromGroup() async {
+    final actions = widget.groupActions;
+    final remove = actions?.remove;
+    if (actions == null || remove == null || _removing) return;
+    if (actions.memberCount() <= 2) {
+      showLunaToast(context, '至少保留 2 位成员');
+      return;
+    }
+    setState(() => _removing = true);
+    try {
+      final name = LunaRustBridge.displayNameFor(widget.cardId);
+      final confirmed = await showLunaDestructiveConfirmation(
+        context,
+        title: '将「$name」移出群聊？',
+        confirmLabel: '移出',
+      );
+      if (!confirmed || !mounted) return;
+      if (actions.memberCount() <= 2) {
+        showLunaToast(context, '至少保留 2 位成员');
+        return;
+      }
+      await remove();
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {
+      if (mounted) showLunaToast(context, '无法移出群聊', isError: true);
+    } finally {
+      if (mounted) setState(() => _removing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id = widget.cardId;
+    return ValueListenableBuilder(
+      valueListenable: LunaRustBridge.personaLibrary,
+      builder: (context, library, _) {
+        final card = LunaRustBridge.characterCard(id);
+        final isPocket = PocketRole.owns(card);
+        return LunaSettingsPage(
+          screenKey: RoleSettingsScreen.screenKey,
+          controller: _scroll,
+          adaptiveGlass: true,
+          header: LunaGlassPageHeader(
+            title: LunaRustBridge.displayNameFor(id),
+            onBack: () => Navigator.maybePop(context),
+          ),
+          buildChildren: (context) {
+            final groupActions = widget.groupActions;
+            final bool isStandard =
+                LunaThemeScope.surfaceStyleOf(context) ==
+                LunaSurfaceStyle.standard;
+            final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+            final bool isLight =
+                LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+            final Color dangerColor = isStandard
+                ? scheme.error
+                : (isLight
+                      ? const Color(0xFFB33857)
+                      : const Color(0xFFE98896));
+            return [
+              if (card != null) ...[
+                LunaSurface(
+                  borderRadius: prism.AppCorner.xl,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (isPocket) ...[
+                        const PocketSocialModelRow(rowKey: RoleSettingsScreen.modelRowKey),
+                        const LunaGlassCardDivider(),
+                        const PocketPublicProfileRow(rowKey: RoleSettingsScreen.personaRowKey),
+                      ] else ...[
+                      ValueListenableBuilder<ProviderConfigDto>(
+                        valueListenable: LunaRustBridge.textModelFor(id),
+                        builder: (_, textCfg, _) => LunaSettingsRow(
+                          rowKey: RoleSettingsScreen.modelRowKey,
+                          icon: (color) =>
+                              LunaGlyph.customize(size: 20, color: color),
+                          title: '模型',
+                          wrapValue: true,
+                          trailingText: textCfg.primaryModel.isEmpty
+                              ? null
+                              : textCfg.primaryModel,
+                          onTap: () =>
+                              _open(context, CustomizeScreen(cardId: id)),
+                        ),
+                      ),
+                      const LunaGlassCardDivider(),
+                      LunaSettingsRow(
+                        rowKey: RoleSettingsScreen.personaRowKey,
+                        icon: (color) =>
+                            LunaGlyph.persona(size: 20, color: color),
+                        title: '人设',
+                        onTap: () => _open(context, PersonaScreen(cardId: id)),
+                      ),
+                      const LunaGlassCardDivider(),
+                      LunaSettingsRow(
+                        rowKey: RoleSettingsScreen.memoryRowKey,
+                        icon: (color) =>
+                            LunaGlyph.memory(size: 20, color: color),
+                        title: '记忆',
+                        onTap: () =>
+                            _open(context, CharacterMemoryScreen(cardId: id)),
+                      ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (isPocket) ...[
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      '群聊和朋友圈仅使用此角色卡的社交模型。私聊、个人记忆与授权在小佩专属设置中管理，不使用社交会话代替。',
+                      style: TextStyle(color: LunaBackdropStyle.glassForegroundOf(context).withValues(alpha: .72), fontSize: 13, height: 1.4),
+                    ),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 16),
+                LunaSurface(
+                  key: RoleSettingsScreen.clearChatButtonKey,
+                  borderRadius: prism.AppCorner.xl,
+                  rimIntensity: 0.56,
+                  frostStrength: 0.38,
+                  rimAngleRad: -0.52,
+                  onTap: _clearing ? null : _handleClearChat,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 15,
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        LunaGlyph.trash(size: 17.5, color: dangerColor),
+                        const SizedBox(width: 8),
+                        Text(
+                          _clearing ? '正在清空…' : '清空聊天记录',
+                          style: TextStyle(
+                            color: dangerColor,
+                            fontSize: 15.0,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                ],
+                if (groupActions != null &&
+                    (groupActions.chatRoute != null ||
+                        groupActions.remove != null)) ...[
+                  const SizedBox(height: 16),
+                  LunaSurface(
+                    borderRadius: prism.AppCorner.xl,
+                    child: Column(
+                      children: [
+                        if (groupActions.chatRoute case final open?)
+                          LunaSettingsRow(
+                            icon: (ink) => LunaGlyph.bubble(color: ink),
+                            title: '发消息',
+                            onTap: _removing
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    Navigator.of(context)
+                                        .pushReplacement<void, void>(open());
+                                  },
+                          ),
+                        if (groupActions.chatRoute != null &&
+                            groupActions.remove != null)
+                          const LunaGlassCardDivider(),
+                        if (groupActions.remove != null)
+                          LunaSettingsRow(
+                            icon: (ink) => LunaGlyph.minus(color: ink),
+                            title: '移出群聊',
+                            titleColor: isStandard
+                                ? scheme.error
+                                : LunaColors.warningOnGlass(context),
+                            showChevron: false,
+                            onTap: _removing ? null : _removeFromGroup,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ];
+          },
+        );
+      },
+    );
+  }
+}
+
+class PersonaCollectionScreen extends StatefulWidget {
+  const PersonaCollectionScreen({super.key, this.pocketAccess});
+
+  final PocketRoleAccess? pocketAccess;
+
+  static const addKey = Key('luna_role_collection_add');
+
+  @override
+  State<PersonaCollectionScreen> createState() =>
+      _PersonaCollectionScreenState();
+}
+
+class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
+  final _scroll = ScrollController();
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _edit(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } catch (_) {
+      if (mounted) showLunaToast(context, '角色操作未完成', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _create() => _edit(() async {
+    final bool? created = await Navigator.of(context).push<bool>(
+      LunaGlassPageRoute<bool>(
+        builder: (_) => const PersonaScreen(isCreating: true),
+      ),
+    );
+    if (created == true && mounted) {
+      showLunaToast(context, '已添加角色');
+    }
+  });
+
+  Future<void> _delete(BuildContext anchor, CharacterCardDto card) async {
+    if (PocketRole.owns(card) || PocketRole.owns(LunaRustBridge.characterCard(card.id))) return;
+    final name = card.displayName;
+    final confirmed = await showLunaDestructiveConfirmation(
+      anchor,
+      title: '删除「$name」？',
+      message: '将永久删除该角色卡、聊天记录、模型配置与记忆。',
+      confirmLabel: '删除',
+    );
+    if (!confirmed || !mounted || PocketRole.owns(LunaRustBridge.characterCard(card.id))) return;
+    await _edit(() async {
+      await LunaRoleChatActions.deleteRoleChat?.call(card.id);
+      await LunaRustBridge.deleteCharacterCardEntry(card.id);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: LunaRustBridge.personaLibrary,
+      builder: (context, library, _) => LunaSettingsPage.slivers(
+        screenKey: const Key('luna_role_collection'),
+        controller: _scroll,
+        adaptiveGlass: true,
+        header: LunaGlassPageHeader(
+          title: '人设集',
+          onBack: () => Navigator.maybePop(context),
+          trailing: Builder(
+            builder: (context) => LiquidGlassCircleButton(
+              key: PersonaCollectionScreen.addKey,
+              semanticsLabel: '新建角色卡',
+              onTap: _create,
+              child: LunaGlyph.plus(
+                size: 19,
+                color: LunaBackdropStyle.glassForegroundOf(context),
+              ),
+            ),
+          ),
+        ),
+        slivers: [
+          // A failed registration does not masquerade as a card. While the
+          // real card is absent, the Pocket-only settings remain reachable.
+          if (widget.pocketAccess case final access?)
+            if (!library.cards.any(PocketRole.owns))
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ValueListenableBuilder<PocketRoleRegistration>(
+                    valueListenable: access.registration,
+                    builder: (context, _, _) => LunaSurface(
+                      borderRadius: prism.AppCorner.xl,
+                      child: LunaSettingsRow(
+                        icon: (ink) => LunaGlyph.persona(color: ink),
+                        title: '小佩专属设置',
+                        subtitle: access.registrationLabel,
+                         onTap: () => _open(context, access.hubPage()),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          SliverList.separated(
+            itemCount: library.cards.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final card = library.cards[index];
+              final isPocket = PocketRole.owns(card);
+              final bool isStandard =
+                  LunaThemeScope.surfaceStyleOf(context) ==
+                  LunaSurfaceStyle.standard;
+              final prism.ColorScheme scheme = prism.Theme.of(
+                context,
+              ).colorScheme;
+              final ink = LunaBackdropStyle.glassForegroundOf(context);
+              final Color actionInk = isStandard
+                  ? scheme.onSurfaceVariant
+                  : ink.withValues(alpha: .72);
+              final String displayName = card.displayName;
+              return LunaSurface(
+                key: ValueKey(card.id),
+                borderRadius: prism.AppCorner.xl,
+                child: LunaSettingsRow(
+                  leading: LunaCharacterAvatar(
+                    cardId: card.id,
+                    displayName: displayName,
+                    avatarPath: card.avatarPath,
+                    size: 34,
+                  ),
+                  title: displayName,
+                  trailingText: isPocket ? '专属角色' : card.isDefault ? '默认' : null,
+                  onTap: () => _open(
+                    context,
+                    isPocket
+                         ? (widget.pocketAccess?.hubPage() ?? const PocketRoleHub())
+                        : RoleSettingsScreen(cardId: card.id),
+                  ),
+                  verticalPadding: 12,
+                  actions: [
+                    if (!card.isDefault && !isPocket)
+                      Tooltip(
+                        message: '删除角色卡',
+                        child: Semantics(
+                          button: true,
+                          label: '删除角色卡',
+                          child: prism.PressSurface(
+                            fill: const Color(0x00000000),
+                            shape: const CircleBorder(),
+                            inkColor: actionInk,
+                            inert: _busy,
+                            showsHover: !_busy,
+                            onPressed: _busy
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    _delete(context, card);
+                                  },
+                            child: Center(
+                              child: LunaGlyph.trash(
+                                size: 17,
+                                color: actionInk,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class MemoryCollectionScreen extends StatefulWidget {
+  const MemoryCollectionScreen({super.key, this.pocketAccess});
+
+  final PocketRoleAccess? pocketAccess;
+
+  @override
+  State<MemoryCollectionScreen> createState() => _MemoryCollectionScreenState();
+}
+
+class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
+  final _scroll = ScrollController();
+  final _counts = <String, Future<int>>{};
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openMemory(String id) async {
+    if (PocketRole.owns(LunaRustBridge.characterCard(id))) {
+      final access = widget.pocketAccess;
+      if (access != null) {
+        await _open(context, access.settingsPage());
+      } else {
+        await _open(context, const PocketPrivateUnavailable());
+      }
+      return;
+    }
+    await _open(context, CharacterMemoryScreen(cardId: id));
+    if (mounted) {
+      setState(() {
+        _counts.remove(id);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: LunaRustBridge.personaLibrary,
+      builder: (context, library, _) => LunaSettingsPage.slivers(
+        screenKey: const Key('luna_memory_collection'),
+        controller: _scroll,
+        adaptiveGlass: true,
+        header: LunaGlassPageHeader(
+          title: '记忆集',
+          onBack: () => Navigator.maybePop(context),
+        ),
+        slivers: [
+          if (widget.pocketAccess case final access?)
+            if (!library.cards.any(PocketRole.owns))
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: LunaSurface(
+                    borderRadius: prism.AppCorner.xl,
+                    child: LunaSettingsRow(
+                      icon: (ink) => LunaGlyph.memory(color: ink),
+                      title: '小佩私聊记忆授权',
+                      subtitle: '独立于普通角色记忆',
+                      onTap: () => _open(context, access.settingsPage()),
+                    ),
+                  ),
+                ),
+              ),
+          SliverList.separated(
+            itemCount: library.cards.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final card = library.cards[index];
+              final String displayName = card.displayName;
+              final access = widget.pocketAccess;
+              if (PocketRole.owns(card)) {
+                // No ordinary memory count or vault read for this identity.
+                return LunaSurface(
+                  key: ValueKey(card.id),
+                  borderRadius: prism.AppCorner.xl,
+                  child: LunaSettingsRow(
+                    leading: LunaCharacterAvatar(
+                      cardId: card.id,
+                      displayName: displayName,
+                      avatarPath: card.avatarPath,
+                      size: 34,
+                    ),
+                    title: displayName,
+                    trailingText: access == null ? '专属私聊未启用' : '私聊记忆授权',
+                    verticalPadding: 12,
+                    onTap: () => _openMemory(card.id),
+                  ),
+                );
+              }
+              return LunaSurface(
+                key: ValueKey(card.id),
+                borderRadius: prism.AppCorner.xl,
+                child: FutureBuilder(
+                  future: _counts.putIfAbsent(
+                    card.id,
+                    () => LunaRustBridge.countMemoryEntries(card.id),
+                  ),
+                  builder: (context, snapshot) => LunaSettingsRow(
+                    leading: LunaCharacterAvatar(
+                      cardId: card.id,
+                      displayName: displayName,
+                      avatarPath: card.avatarPath,
+                      size: 34,
+                    ),
+                    title: displayName,
+                    trailingText: snapshot.hasError
+                        ? '读取失败'
+                        : (snapshot.hasData ? '${snapshot.data} 条' : '读取中…'),
+                    verticalPadding: 12,
+                    onTap: () => _openMemory(card.id),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}

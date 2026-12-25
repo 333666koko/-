@@ -1,0 +1,206 @@
+package com.luna.luna
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
+import android.util.Base64
+import java.nio.ByteBuffer
+import java.util.zip.CRC32
+import java.util.zip.Inflater
+
+/** In-memory validation of one already re-encoded Flutter photo. No file I/O. */
+internal object PerlicaPocketPhoto {
+    private const val MAX_BYTES = 1024 * 1024
+    const val MAX_BASE64_CHARS = ((MAX_BYTES + 2) / 3) * 4
+    private const val MAX_EDGE = 4096
+    private const val VALIDATION_BITMAP_EDGE = 1024
+    private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10)
+    private val PNG_PIXEL_CHUNKS = mapOf("PLTE" to 768, "tRNS" to 256, "sRGB" to 1, "gAMA" to 4, "cHRM" to 32, "sBIT" to 4)
+
+    fun isSafeStaticImage(mime: String, encoded: String): Boolean {
+        if (mime != "image/png" && mime != "image/jpeg") return false
+        if (encoded.length !in 4..MAX_BASE64_CHARS || encoded.length % 4 != 0) return false
+        val bytes = try { Base64.decode(encoded, Base64.NO_WRAP) } catch (_: IllegalArgumentException) { return false }
+        try {
+            // Android's Base64 decoder alone also accepts non-canonical spellings.
+            if (bytes.size !in 1..MAX_BYTES || Base64.encodeToString(bytes, Base64.NO_WRAP) != encoded) return false
+            val shape = if (mime == "image/png") pngShape(bytes) else jpegShape(bytes)
+            if (shape == null) return false
+            val (width, height) = shape
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outMimeType != mime || bounds.outWidth != width || bounds.outHeight != height) return false
+            // Validate that the platform decodes pixel data, not just a header.
+            // No manual pixel decompressor, disk cache or metadata extraction.
+            var sample = 1
+            while ((maxOf(width, height) + sample - 1) / sample > VALIDATION_BITMAP_EDGE) sample *= 2
+            val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                    require(!info.isAnimated && info.size.width == width && info.size.height == height)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetSampleSize(sample)
+                    decoder.setOnPartialImageListener { false }
+                }
+            } else {
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            } ?: return false
+            try { return decoded.width in 1..VALIDATION_BITMAP_EDGE && decoded.height in 1..VALIDATION_BITMAP_EDGE }
+            finally { decoded.recycle() }
+        } catch (_: Exception) {
+            return false
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    // Check container framing, integrity, and a small allowlist of pixel/color
+    // chunks before decoding. Validate a single bounded zlib stream, without
+    // interpreting its pixel/filter bytes or retaining its decompressed data.
+    private fun pngShape(bytes: ByteArray): Pair<Int, Int>? {
+        if (bytes.size < 45 || PNG_SIGNATURE.indices.any { bytes[it] != PNG_SIGNATURE[it] }) return null
+        val crc = CRC32()
+        val inflater = Inflater()
+        val scratch = ByteArray(8192)
+        var pos = PNG_SIGNATURE.size
+        var shape: Pair<Int, Int>? = null
+        var inflated = 0L
+        var expected = 0L
+        var hasIdat = false
+        val seen = mutableSetOf<String>()
+        try {
+            while (pos <= bytes.size - 12) {
+                val length = bytes.u32(pos)
+                if (length > (bytes.size - pos - 12).toLong()) return null
+                val size = length.toInt()
+                val type = String(bytes, pos + 4, 4, Charsets.US_ASCII)
+                val start = pos + 8
+                val end = start + size
+                crc.reset()
+                crc.update(bytes, pos + 4, size + 4)
+                if (crc.value != bytes.u32(end)) return null
+                if (shape == null && type != "IHDR") return null
+                when (type) {
+                    "IHDR" -> {
+                        if (pos != PNG_SIGNATURE.size || size != 13) return null
+                        val width = bytes.u32(start)
+                        val height = bytes.u32(start + 4)
+                        if (width !in 1L..MAX_EDGE.toLong() || height !in 1L..MAX_EDGE.toLong()) return null
+                        // This profile accepts the non-interlaced PNG generated by Flutter.
+                        if (bytes.u8(start + 10) != 0 || bytes.u8(start + 11) != 0 || bytes.u8(start + 12) != 0) return null
+                        val depth = bytes.u8(start + 8)
+                        val channels = when (bytes.u8(start + 9)) {
+                            0 -> if (depth in setOf(1, 2, 4, 8, 16)) 1 else return null
+                            3 -> if (depth in setOf(1, 2, 4, 8)) 1 else return null
+                            2 -> if (depth == 8 || depth == 16) 3 else return null
+                            4 -> if (depth == 8 || depth == 16) 2 else return null
+                            6 -> if (depth == 8 || depth == 16) 4 else return null
+                            else -> return null
+                        }
+                        expected = ((width * channels * depth + 7) / 8 + 1) * height
+                        shape = width.toInt() to height.toInt()
+                    }
+                    "IDAT" -> {
+                        hasIdat = true
+                        if (size > 0) {
+                            if (inflater.finished() || !inflater.needsInput()) return null
+                            inflater.setInput(bytes, start, size)
+                            do {
+                                val count = inflater.inflate(scratch)
+                                inflated += count
+                                if (inflated > expected || inflater.needsDictionary()) return null
+                                if (count == 0 && !inflater.needsInput() && !inflater.finished()) return null
+                            } while (!inflater.finished() && (!inflater.needsInput() || count == scratch.size))
+                            if (inflater.finished() && inflater.remaining != 0) return null
+                        }
+                    }
+                    "IEND" -> return if (size == 0 && hasIdat && inflater.finished() && inflated == expected && end + 4 == bytes.size) shape else null
+                    else -> {
+                        val allowedSize = PNG_PIXEL_CHUNKS[type] ?: return null
+                        if (hasIdat || !seen.add(type) || size !in 1..allowedSize) return null
+                        if (type == "PLTE" && size % 3 != 0) return null
+                        if (type in setOf("sRGB", "gAMA", "cHRM") && size != allowedSize) return null
+                    }
+                }
+                pos = end + 4
+            }
+            return null
+        } finally {
+            inflater.end()
+            scratch.fill(0)
+        }
+    }
+
+    // Accept normal baseline/progressive JPEG frames with decoding tables and
+    // optional thumbnail-free JFIF / fixed Adobe color information only. APP1
+    // (EXIF/XMP), APP2 (ICC/MPF), comments, concatenated JPEGs, and garbage tails
+    // are not part of this wire profile. Platform code decodes the actual image.
+    private fun jpegShape(bytes: ByteArray): Pair<Int, Int>? {
+        if (bytes.size < 4 || bytes.u16(0) != 0xffd8) return null
+        var pos = 2
+        var shape: Pair<Int, Int>? = null
+        var scanning = false
+        var hasScan = false
+        var hasScanBytes = false
+        var jfif = false
+        var adobe = false
+        while (pos < bytes.size) {
+            if (bytes.u8(pos++) != 0xff) {
+                if (!scanning) return null
+                hasScanBytes = true
+                continue
+            }
+            while (pos < bytes.size && bytes.u8(pos) == 0xff) pos++
+            if (pos == bytes.size) return null
+            val marker = bytes.u8(pos++)
+            if (scanning && marker == 0) { hasScanBytes = true; continue }
+            if (scanning && marker in 0xd0..0xd7) continue
+            if (scanning && !hasScanBytes) return null
+            scanning = false
+            if (marker == 0xd9) return if (hasScan && pos == bytes.size) shape else null
+            if (pos > bytes.size - 2) return null
+            val length = bytes.u16(pos)
+            if (length < 2 || length > bytes.size - pos) return null
+            val data = pos + 2
+            when (marker) {
+                0xc0, 0xc1, 0xc2 -> {
+                    if (shape != null || length < 11 || bytes.u8(data) != 8) return null
+                    val height = bytes.u16(data + 1)
+                    val width = bytes.u16(data + 3)
+                    val components = bytes.u8(data + 5)
+                    if (width !in 1..MAX_EDGE || height !in 1..MAX_EDGE ||
+                        (components != 1 && components != 3) || length != 8 + 3 * components) return null
+                    shape = width to height
+                }
+                0xc4, 0xdb -> if (length == 2) return null // Huffman/quantization tables.
+                0xdd -> if (length != 4) return null // Restart interval.
+                0xda -> {
+                    if (shape == null || length < 8 || bytes.u8(data) !in 1..3 || length != 6 + 2 * bytes.u8(data)) return null
+                    scanning = true
+                    hasScan = true
+                    hasScanBytes = false
+                }
+                0xe0 -> {
+                    if (jfif || hasScan || length != 16 || String(bytes, data, 5, Charsets.US_ASCII) != "JFIF\u0000" ||
+                        bytes.u8(data + 12) != 0 || bytes.u8(data + 13) != 0) return null
+                    jfif = true
+                }
+                0xee -> {
+                    if (adobe || hasScan || length != 14 || String(bytes, data, 5, Charsets.US_ASCII) != "Adobe") return null
+                    adobe = true
+                }
+                else -> return null
+            }
+            pos += length
+        }
+        return null
+    }
+
+    private fun ByteArray.u8(i: Int): Int = this[i].toInt() and 0xff
+    private fun ByteArray.u16(i: Int): Int = (u8(i) shl 8) or u8(i + 1)
+    private fun ByteArray.u32(i: Int): Long = (u16(i).toLong() shl 16) or u16(i + 2).toLong()
+}

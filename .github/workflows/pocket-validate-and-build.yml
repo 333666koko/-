@@ -1,0 +1,87 @@
+name: Pocket validate and unsigned build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pocket:
+    # Flutter's Android gen_snapshot is distributed for an x86_64 Linux host.
+    runs-on: ubuntu-24.04
+    env:
+      PERLICA_POCKET: "true"
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
+
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.47.9
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve Dart dependencies
+        run: flutter pub get
+
+      - name: Run Pocket offline regression
+        run: >-
+          flutter test --no-pub
+          test/perlica_pocket_controller_test.dart
+          test/perlica_pocket_saved_context_preview_test.dart
+          test/perlica_pocket_chat_native_test.dart
+          test/perlica_pocket_interaction_journey_test.dart
+          test/perlica_pocket_media_journey_test.dart
+          test/perlica_pocket_reminder_projection_test.dart
+          test/perlica_pocket_restore_test.dart
+          test/perlica_pocket_backup_test.dart
+
+      - name: Build unsigned Pocket ARM64 APK
+        run: >-
+          flutter build apk --release --no-pub
+          --dart-define=PERLICA_POCKET=true
+          --target-platform android-arm64
+
+      - name: Verify unsigned package metadata
+        run: |
+          test -f build/app/outputs/flutter-apk/app-release.apk
+          aapt dump badging build/app/outputs/flutter-apk/app-release.apk | grep "name='org.perlica.pocket'"
+          sha256sum build/app/outputs/flutter-apk/app-release.apk | tee pocket-unsigned.sha256
+
+      - name: Save build diagnostics
+        if: always()
+        run: |
+          flutter --version > pocket-build-toolchain.txt
+          flutter doctor -v >> pocket-build-toolchain.txt || true
+          git rev-parse HEAD > pocket-source-revision.txt
+
+      - name: Upload unsigned APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-pocket-unsigned-arm64
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload validation metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-pocket-validation-metadata
+          path: |
+            pocket-unsigned.sha256
+            pocket-build-toolchain.txt
+            pocket-source-revision.txt
+          if-no-files-found: warn
