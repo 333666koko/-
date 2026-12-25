@@ -75,6 +75,12 @@ jobs:
           aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
           "$aapt" dump badging build/app/outputs/flutter-apk/app-release.apk | grep "name='org.perlica.pocket'"
           sha256sum build/app/outputs/flutter-apk/app-release.apk | tee pocket-unsigned.sha256
+          {
+            echo '## Pocket unsigned APK'
+            echo '```text'
+            cat pocket-unsigned.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save build diagnostics
         if: always()
