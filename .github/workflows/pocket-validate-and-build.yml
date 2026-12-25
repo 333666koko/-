@@ -83,6 +83,18 @@ jobs:
           flutter doctor -v >> pocket-build-toolchain.txt || true
           git rev-parse HEAD > pocket-source-revision.txt
 
+      - name: Publish build failure tail as annotations
+        if: failure()
+        run: |
+          if [ -f pocket-build.log ]; then
+            tail -40 pocket-build.log | while IFS= read -r line; do
+              line=${line//$'\r'/}
+              line=${line//'%'/'%25'}
+              line=${line//$'\n'/'%0A'}
+              echo "::error title=Pocket build log::$line"
+            done
+          fi
+
       - name: Upload build diagnostics on failure
         if: always()
         run: |
