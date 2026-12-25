@@ -57,7 +57,8 @@ internal class PerlicaPocketCamera(private val activity: MainActivity) {
 
     fun configure(flutterEngine: FlutterEngine) {
         channel?.setMethodCallHandler(null)
-        if (activity.packageName != "org.perlica.pocket") return
+        if (activity.packageName != "org.perlica.pocket" &&
+            activity.packageName != "org.perlica.pocket.new") return
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).also { ch ->
             ch.setMethodCallHandler { call, reply -> handle(call, reply) }
         }
@@ -78,7 +79,8 @@ internal class PerlicaPocketCamera(private val activity: MainActivity) {
     }
 
     private fun handle(call: MethodCall, reply: MethodChannel.Result) = onMain {
-        if (closed || !resumed || activity.packageName != "org.perlica.pocket") {
+        if (closed || !resumed || (activity.packageName != "org.perlica.pocket" &&
+            activity.packageName != "org.perlica.pocket.new")) {
             reply.error("POCKET_CAMERA_INACTIVE", "Camera unavailable", null); return@onMain
         }
         if (call.arguments != null) { reply.error("POCKET_CAMERA_ARGUMENTS", "Arguments must be null", null); return@onMain }

@@ -27,7 +27,7 @@ internal class PerlicaPocketBackupBridge(
         const val OPEN = 4131
         const val CREATE = 4132
         private const val CHANNEL = "com.luna.luna/perlica_pocket_backup"
-        private const val RESTORE_APP_ID = "org.perlica.pocket"
+        private val RESTORE_APP_IDS = setOf("org.perlica.pocket", "org.perlica.pocket.new")
         private const val AUTHORITY = "com.android.externalstorage.documents"
         private const val MAX_SEALED = 2 * 1024 * 1024 + 52
         private const val SELECTION_MS = 120_000L
@@ -243,7 +243,7 @@ internal class PerlicaPocketBackupBridge(
     }
 
     private fun requireRestoreApp() {
-        check(activity.packageName == RESTORE_APP_ID && resumed && LunaForegroundState.isAppInForeground)
+        check(activity.packageName in RESTORE_APP_IDS && resumed && LunaForegroundState.isAppInForeground)
     }
 
     private fun takeSelection(purpose: Purpose): Selection {

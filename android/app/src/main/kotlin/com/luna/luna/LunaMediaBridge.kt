@@ -144,7 +144,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 )
                 "capturePhoto" -> beginMedia(MediaRequest(Acquisition.CAMERA, result))
                 "pickPocketPhoto" -> {
-                    if (activity.packageName != "org.perlica.pocket" ||
+                    if ((activity.packageName != "org.perlica.pocket" &&
+                        activity.packageName != "org.perlica.pocket.new") ||
                         (call.arguments as? Map<*, *>)?.isEmpty() != true) {
                         result.error("POCKET_PHOTO_UNAVAILABLE", "Photo selection unavailable.", null)
                     } else {

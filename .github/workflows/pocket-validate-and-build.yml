@@ -14,7 +14,12 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PERLICA_POCKET: "true"
+      PERLICA_POCKET_NEW_APP_ID: "true"
       PERLICA_POCKET_VERSION_CODE: "17"
+      LUNA_POCKET_NEW_KEYSTORE_BASE64: ${{ secrets.LUNA_POCKET_NEW_KEYSTORE_BASE64 }}
+      LUNA_POCKET_NEW_KEYSTORE_PASSWORD: ${{ secrets.LUNA_POCKET_NEW_KEYSTORE_PASSWORD }}
+      LUNA_POCKET_NEW_KEY_ALIAS: luna-pocket-new
+      LUNA_POCKET_NEW_KEY_PASSWORD: ${{ secrets.LUNA_POCKET_NEW_KEYSTORE_PASSWORD }}
       FLUTTER_SUPPRESS_ANALYTICS: "true"
 
     steps:
@@ -62,23 +67,33 @@ jobs:
           test/perlica_pocket_restore_test.dart
           test/perlica_pocket_backup_test.dart
 
-      - name: Build unsigned Pocket ARM64 APK
+      - name: Build signed side-by-side Pocket ARM64 APK
         run: |
           set -o pipefail
+          umask 077
+          keyfile="$RUNNER_TEMP/luna-pocket-new.jks"
+          trap 'rm -f -- "$keyfile"' EXIT
+          printf '%s' "${LUNA_POCKET_NEW_KEYSTORE_BASE64:?missing dedicated new-app keystore secret}" | base64 --decode > "$keyfile"
+          export LUNA_KEYSTORE_FILE="$keyfile"
+          export LUNA_KEYSTORE_PASSWORD="$LUNA_POCKET_NEW_KEYSTORE_PASSWORD"
+          export LUNA_KEY_ALIAS="$LUNA_POCKET_NEW_KEY_ALIAS"
+          export LUNA_KEY_PASSWORD="$LUNA_POCKET_NEW_KEY_PASSWORD"
           flutter build apk --release --no-pub \
             --dart-define=PERLICA_POCKET=true \
             --target-platform android-arm64 2>&1 | tee pocket-build.log
 
-      - name: Verify unsigned package metadata
+      - name: Verify signed package metadata
         run: |
           test -f build/app/outputs/flutter-apk/app-release.apk
           aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
-          "$aapt" dump badging build/app/outputs/flutter-apk/app-release.apk | grep "name='org.perlica.pocket'"
-          sha256sum build/app/outputs/flutter-apk/app-release.apk | tee pocket-unsigned.sha256
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          "$aapt" dump badging "$apk" | grep "name='org.perlica.pocket.new'"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" | tee pocket-signed-cert.txt
+          sha256sum "$apk" | tee pocket-signed.sha256
           {
-            echo '## Pocket unsigned APK'
+            echo '## Pocket signed side-by-side APK'
             echo '```text'
-            cat pocket-unsigned.sha256
+            cat pocket-signed.sha256
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -121,10 +136,10 @@ jobs:
           path: pocket-build.log
           if-no-files-found: warn
 
-      - name: Upload unsigned APK artifact
+      - name: Upload signed side-by-side APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: luna-pocket-unsigned-arm64
+          name: luna-pocket-new-signed-arm64
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
 
@@ -134,7 +149,8 @@ jobs:
         with:
           name: luna-pocket-validation-metadata
           path: |
-            pocket-unsigned.sha256
+            pocket-signed.sha256
+            pocket-signed-cert.txt
             pocket-build-toolchain.txt
             pocket-source-revision.txt
           if-no-files-found: warn

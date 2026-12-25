@@ -164,7 +164,7 @@ internal class PerlicaLocalReminder(private val activity: Activity) {
     }
 
     companion object {
-        private const val PACKAGE = "org.perlica.pocket"
+        private val PACKAGES = setOf("org.perlica.pocket", "org.perlica.pocket.new")
         private const val CHANNEL = "com.luna.luna/perlica_local_reminder"
         private const val WORK_NAME = "perlica_local_reminder_v1"
         private const val FILE_NAME = "perlica_local_reminder_v1.bin"
@@ -180,7 +180,7 @@ internal class PerlicaLocalReminder(private val activity: Activity) {
         // fail. The durable generation still decides after process death.
         private var revokedGeneration: String? = null
 
-        fun supports(context: Context) = context.packageName == PACKAGE
+        fun supports(context: Context) = context.packageName in PACKAGES
 
         fun runDue(context: Context, id: UUID, interrupted: Boolean, isStopped: () -> Boolean) {
             if (!supports(context)) return
@@ -326,7 +326,7 @@ internal class PerlicaLocalReminder(private val activity: Activity) {
                         NOTIFICATION_CHANNEL, "小佩本机提醒", NotificationManager.IMPORTANCE_LOW,
                     ).apply { setShowBadge(false) })
                 }
-                val launch = context.packageManager.getLaunchIntentForPackage(PACKAGE)?.apply {
+                val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
                     addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
                 val tap = launch?.let {

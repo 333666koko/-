@@ -34,7 +34,7 @@ import javax.net.ssl.HttpsURLConnection
 internal class PerlicaPocket(private val activity: Activity) {
     companion object {
         private const val CHANNEL = "com.luna.luna/perlica_pocket"
-        private const val PHOTO_APP_ID = "org.perlica.pocket"
+        private val PHOTO_APP_IDS = setOf("org.perlica.pocket", "org.perlica.pocket.new")
         private const val KEY_ALIAS = "luna_perlica_pocket_aes_gcm_v1"
         private const val CONFIG_NAME = "perlica_pocket_config_v1.bin"
         private const val HISTORY_SLOT_0 = "perlica_pocket_profile_slot0_v1.bin"
@@ -585,7 +585,7 @@ internal class PerlicaPocket(private val activity: Activity) {
         }
     }
 
-    private fun isPhotoForeground(): Boolean = activity.packageName == PHOTO_APP_ID &&
+    private fun isPhotoForeground(): Boolean = activity.packageName in PHOTO_APP_IDS &&
         photoResumed && LunaForegroundState.isAppInForeground && !activity.isFinishing && !activity.isDestroyed
 
     fun resumePhotoScope() { foregroundGeneration.incrementAndGet(); photoResumed = true }
@@ -1032,7 +1032,7 @@ internal class PerlicaPocket(private val activity: Activity) {
     // No passive reads infer an empty archive from missing/corrupt storage. Only
     // the authenticated empty pointer (fresh epoch or committed clear) qualifies.
     private fun backupEmptyTarget(revision: String, version: Int): Config {
-        if (exportLease != null || !LunaForegroundState.isAppInForeground || activity.packageName != PHOTO_APP_ID) {
+        if (exportLease != null || !LunaForegroundState.isAppInForeground || activity.packageName !in PHOTO_APP_IDS) {
             fail("POCKET_UNAVAILABLE")
         }
         val c = backupConfig(revision, version, canonicalConfig = true)

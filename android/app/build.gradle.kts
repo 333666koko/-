@@ -15,6 +15,7 @@ val localTestSigning = providers.environmentVariable("LUNA_LOCAL_TEST_SIGNING").
 val publicBeta = providers.environmentVariable("LUNA_PUBLIC_BETA").orNull == "true"
 val perlicaFull = providers.environmentVariable("PERLICA_FULL").orNull == "true"
 val perlicaPocket = providers.environmentVariable("PERLICA_POCKET").orNull == "true"
+val perlicaPocketSideBySide = providers.environmentVariable("PERLICA_POCKET_NEW_APP_ID").orNull == "true"
 
 // Flutter passes --dart-define as comma-separated, individually Base64-encoded
 // entries in the dart-defines project property. Check the effective Dart switch
@@ -41,19 +42,22 @@ require(perlicaPocket == (pocketDartDefines.singleOrNull() == "true")) {
 require(listOf(publicBeta, perlicaFull, perlicaPocket).count { it } <= 1) {
     "PERLICA_POCKET, PERLICA_FULL, and the official Luna Beta release mode are mutually exclusive."
 }
+require(!perlicaPocketSideBySide || perlicaPocket) {
+    "PERLICA_POCKET_NEW_APP_ID is only valid together with PERLICA_POCKET=true."
+}
 require(!perlicaPocket || !localTestSigning) {
     "PERLICA_POCKET cannot use the debug signing key."
 }
-// Pocket is deliberately not allowed to inspect or consume the official
-// signing inputs. It is unsigned until the release owner signs it externally.
-val signingEnvironment = if (perlicaPocket) emptyMap() else mapOf(
+// The original Pocket package is unsigned and does not inspect signing inputs.
+// A side-by-side Pocket install may use only its own dedicated key/secrets.
+val signingEnvironment = if (perlicaPocket && !perlicaPocketSideBySide) emptyMap() else mapOf(
     "storeFile" to providers.environmentVariable("LUNA_KEYSTORE_FILE").orNull,
     "storePassword" to providers.environmentVariable("LUNA_KEYSTORE_PASSWORD").orNull,
     "keyAlias" to providers.environmentVariable("LUNA_KEY_ALIAS").orNull,
     "keyPassword" to providers.environmentVariable("LUNA_KEY_PASSWORD").orNull,
 )
 val signingProperties = rootProject.file("key.properties")
-val signingValues = if (perlicaPocket) {
+val signingValues = if (perlicaPocket && !perlicaPocketSideBySide) {
     null
 } else {
     when {
@@ -130,6 +134,7 @@ android {
         // names unchanged; only the application id and display label identify
         // each install.
         applicationId = when {
+            perlicaPocket && perlicaPocketSideBySide -> "org.perlica.pocket.new"
             perlicaPocket -> "org.perlica.pocket"
             perlicaFull -> "org.perlica.lunafull"
             else -> "com.luna.luna"
@@ -160,7 +165,7 @@ android {
         }
         versionCode = buildCode
         versionName = when {
-            perlicaPocket -> "1.0.12-pocket"
+            perlicaPocket -> if (perlicaPocketSideBySide) "1.1.0-pocket-new" else "1.0.12-pocket"
             perlicaFull -> "1.0.14-perlica.1"
             else -> flutter.versionName
         }
@@ -194,11 +199,11 @@ android {
 
     buildTypes {
         release {
-            // Never reuse the official release keystore for the isolated
-            // packages. Pocket is always unsigned here: an external trusted
-            // holder must perform the first and all subsequent signatures.
+            // The original Pocket app remains unsigned here. A side-by-side
+            // package is signed only by its dedicated new-app key.
             signingConfig = when {
-                perlicaPocket -> null
+                perlicaPocket && !perlicaPocketSideBySide -> null
+                perlicaPocketSideBySide -> releaseSigning
                 perlicaFull -> if (localTestSigning) signingConfigs.getByName("debug") else null
                 else -> releaseSigning ?: if (localTestSigning) {
                     signingConfigs.getByName("debug")

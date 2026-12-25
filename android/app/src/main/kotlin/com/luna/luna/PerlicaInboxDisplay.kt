@@ -14,7 +14,8 @@ internal class PerlicaInboxDisplay(private val activity: Activity) {
     @Volatile private var owner = 0L
 
     fun configure(engine: FlutterEngine) {
-        if (activity.packageName != "org.perlica.pocket") return
+        if (activity.packageName != "org.perlica.pocket" &&
+            activity.packageName != "org.perlica.pocket.new") return
         val generation = ++owner
         val messenger = engine.dartExecutor.binaryMessenger
         channel?.setMethodCallHandler(null)
