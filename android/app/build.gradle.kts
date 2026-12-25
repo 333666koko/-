@@ -104,11 +104,11 @@ if (perlicaPocket) {
     // guard catches actual debug-variant tasks while allowing release tasks
     // whose names contain implementation details such as
     // `stripReleaseDebugSymbols`.
-    gradle.taskGraph.whenReady(Action<TaskExecutionGraph> { graph ->
+    gradle.taskGraph.whenReady(Action<TaskExecutionGraph> {
         val debugVariantTask = Regex(
             "(?i)^(assemble|bundle|install|package|compile|merge|process|lint|connected|test)Debug(?:[A-Z].*)?$"
         )
-        require(graph.allTasks.none { debugVariantTask.matches(it.name) }) {
+        require(allTasks.none { task -> debugVariantTask.matches(task.name) }) {
             "PERLICA_POCKET cannot build or package a debug variant. Use the release task."
         }
     })
