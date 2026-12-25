@@ -62,10 +62,11 @@ jobs:
           test/perlica_pocket_backup_test.dart
 
       - name: Build unsigned Pocket ARM64 APK
-        run: >-
-          flutter build apk --release --no-pub
-          --dart-define=PERLICA_POCKET=true
-          --target-platform android-arm64
+        run: |
+          set -o pipefail
+          flutter build apk --release --no-pub \
+            --dart-define=PERLICA_POCKET=true \
+            --target-platform android-arm64 2>&1 | tee pocket-build.log
 
       - name: Verify unsigned package metadata
         run: |
@@ -80,6 +81,14 @@ jobs:
           flutter --version > pocket-build-toolchain.txt
           flutter doctor -v >> pocket-build-toolchain.txt || true
           git rev-parse HEAD > pocket-source-revision.txt
+
+      - name: Upload build diagnostics on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-pocket-build-diagnostics
+          path: pocket-build.log
+          if-no-files-found: warn
 
       - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@v4
