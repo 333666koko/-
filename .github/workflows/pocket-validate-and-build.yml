@@ -1,6 +1,8 @@
 name: Pocket validate and unsigned build
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +35,16 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK target
+        run: |
+          sdkmanager="${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -Vr | head -n 1)
+          fi
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
 
       - name: Resolve Dart dependencies
         run: flutter pub get
@@ -58,7 +70,8 @@ jobs:
       - name: Verify unsigned package metadata
         run: |
           test -f build/app/outputs/flutter-apk/app-release.apk
-          aapt dump badging build/app/outputs/flutter-apk/app-release.apk | grep "name='org.perlica.pocket'"
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$aapt" dump badging build/app/outputs/flutter-apk/app-release.apk | grep "name='org.perlica.pocket'"
           sha256sum build/app/outputs/flutter-apk/app-release.apk | tee pocket-unsigned.sha256
 
       - name: Save build diagnostics
